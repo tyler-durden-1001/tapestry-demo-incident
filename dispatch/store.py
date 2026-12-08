@@ -30,7 +30,18 @@ def record_dispatch(
     if not all((tenant_id, event_id, order_id)):
         raise ValueError("tenant_id, event_id and order_id are required")
     with closing(sqlite3.connect(db_path, timeout=10)) as connection:
-        with connection:
+        connection.isolation_level = None
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            cursor = connection.execute(
+                "SELECT id FROM dispatch_requests WHERE tenant_id = ? AND event_id = ? ORDER BY id LIMIT 1",
+                (tenant_id, event_id),
+            )
+            row = cursor.fetchone()
+            if row:
+                connection.execute("COMMIT")
+                return int(row[0])
+            
             cursor = connection.execute(
                 """
                 INSERT INTO dispatch_requests (tenant_id, event_id, order_id)
@@ -38,4 +49,9 @@ def record_dispatch(
                 """,
                 (tenant_id, event_id, order_id),
             )
-            return int(cursor.lastrowid)
+            last_id = cursor.lastrowid
+            connection.execute("COMMIT")
+            return int(last_id)
+        except Exception:
+            connection.execute("ROLLBACK")
+            raise

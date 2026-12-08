@@ -1,6 +1,7 @@
 import sqlite3
 import tempfile
 import unittest
+import threading
 from contextlib import closing
 from pathlib import Path
 
@@ -42,6 +43,52 @@ class DispatchTests(unittest.TestCase):
         a = record_dispatch(self.db, "north", "evt-1", "order-1")
         initialize(self.db)
         self.assertEqual(self.rows(), [(a, "north", "evt-1", "order-1")])
+
+    def test_sequential_idempotency(self):
+        payload = {"tenant_id": "north", "event_id": "evt-1", "order_id": "order-1"}
+        id1 = accept_delivery(self.db, payload)
+        id2 = accept_delivery(self.db, payload)
+        self.assertEqual(id1, id2)
+        self.assertEqual(len(self.rows()), 1)
+
+    def test_concurrent_idempotency(self):
+        payload = {"tenant_id": "north", "event_id": "evt-1", "order_id": "order-1"}
+        results = []
+        def deliver():
+            results.append(accept_delivery(self.db, payload))
+
+        threads = [threading.Thread(target=deliver) for _ in range(10)]
+        for t in threads: t.start()
+        for t in threads: t.join()
+
+        self.assertEqual(len(set(results)), 1)
+        self.assertEqual(len(self.rows()), 1)
+
+    def test_historical_duplicates(self):
+        # Seed historical duplicates manually into the DB
+        with closing(sqlite3.connect(self.db)) as conn:
+            conn.execute("INSERT INTO dispatch_requests (tenant_id, event_id, order_id) VALUES ('north', 'evt-1', 'order-1')")
+            id_earliest = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+            conn.execute("INSERT INTO dispatch_requests (tenant_id, event_id, order_id) VALUES ('north', 'evt-1', 'order-1')")
+            conn.commit()
+
+        payload = {"tenant_id": "north", "event_id": "evt-1", "order_id": "order-1"}
+        dispatch_id = accept_delivery(self.db, payload)
+        
+        self.assertEqual(dispatch_id, id_earliest)
+        # Ensure no new records were created
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_idempotency_after_restart(self):
+        payload = {"tenant_id": "north", "event_id": "evt-1", "order_id": "order-1"}
+        id1 = accept_delivery(self.db, payload)
+        
+        # Simulate restart by re-initializing store
+        initialize(self.db)
+        
+        id2 = accept_delivery(self.db, payload)
+        self.assertEqual(id1, id2)
+        self.assertEqual(len(self.rows()), 1)
 
 
 if __name__ == "__main__":
