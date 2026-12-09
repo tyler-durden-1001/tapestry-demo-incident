@@ -5,8 +5,12 @@ import tempfile
 from contextlib import closing
 from pathlib import Path
 
-from .store import initialize
-from .webhooks import accept_delivery
+try:
+    from .store import initialize
+    from .webhooks import accept_delivery
+except ImportError:
+    from store import initialize
+    from webhooks import accept_delivery
 
 
 def replay() -> dict[str, int]:
