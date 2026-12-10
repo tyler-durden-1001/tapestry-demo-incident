@@ -29,13 +29,31 @@ def record_dispatch(
     """Persist a dispatch request and return its durable identifier."""
     if not all((tenant_id, event_id, order_id)):
         raise ValueError("tenant_id, event_id and order_id are required")
-    with closing(sqlite3.connect(db_path, timeout=10)) as connection:
-        with connection:
+    
+    # Use isolation_level=None to manage transactions explicitly with BEGIN IMMEDIATE.
+    # This prevents race conditions between the initial duplicate check (SELECT) 
+    # and the record creation (INSERT).
+    with closing(sqlite3.connect(db_path, timeout=10, isolation_level=None)) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        try:
             cursor = connection.execute(
-                """
-                INSERT INTO dispatch_requests (tenant_id, event_id, order_id)
-                VALUES (?, ?, ?)
-                """,
-                (tenant_id, event_id, order_id),
+                "SELECT id FROM dispatch_requests WHERE tenant_id = ? AND event_id = ? ORDER BY id LIMIT 1",
+                (tenant_id, event_id),
             )
-            return int(cursor.lastrowid)
+            row = cursor.fetchone()
+            if row:
+                result = int(row[0])
+            else:
+                cursor = connection.execute(
+                    """
+                    INSERT INTO dispatch_requests (tenant_id, event_id, order_id)
+                    VALUES (?, ?, ?)
+                    """,
+                    (tenant_id, event_id, order_id),
+                )
+                result = int(cursor.lastrowid)
+            connection.commit()
+            return result
+        except Exception:
+            connection.rollback()
+            raise
