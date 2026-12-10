@@ -4,6 +4,7 @@ import unittest
 import concurrent.futures
 from contextlib import closing
 from pathlib import Path
+from multiprocessing import Process, Queue
 
 from dispatch.store import initialize, record_dispatch
 from dispatch.webhooks import accept_delivery
@@ -49,6 +50,28 @@ class DispatchTests(unittest.TestCase):
         id2 = record_dispatch(self.db, "north", "evt-1", "order-1")
         self.assertEqual(id1, id2)
         self.assertEqual(len(self.rows()), 1)
+
+    def test_persistence_across_process_restarts(self):
+        def worker(db_path, tenant_id, event_id, order_id, queue):
+            try:
+                res = record_dispatch(db_path, tenant_id, event_id, order_id)
+                queue.put(res)
+            except Exception as e:
+                queue.put(e)
+
+        # First recording
+        id1 = record_dispatch(self.db, "north", "evt-restart", "order-restart")
+
+        # Second recording in a separate process to simulate a restart
+        q = Queue()
+        p = Process(target=worker, args=(str(self.db), "north", "evt-restart", "order-restart", q))
+        p.start()
+        id2 = q.get()
+        p.join()
+
+        self.assertEqual(p.exitcode, 0, "Worker process should exit successfully")
+        self.assertEqual(id1, id2, "Dispatch ID should be persistent across processes")
+        self.assertEqual(len(self.rows()), 1, "No duplicate record should be created across processes")
 
     def test_historical_duplicates(self):
         # Manually insert duplicates
