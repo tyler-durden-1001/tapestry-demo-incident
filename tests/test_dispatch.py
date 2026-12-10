@@ -1,6 +1,7 @@
 import sqlite3
 import tempfile
 import unittest
+import concurrent.futures
 from contextlib import closing
 from pathlib import Path
 
@@ -42,6 +43,44 @@ class DispatchTests(unittest.TestCase):
         a = record_dispatch(self.db, "north", "evt-1", "order-1")
         initialize(self.db)
         self.assertEqual(self.rows(), [(a, "north", "evt-1", "order-1")])
+
+    def test_repeated_deliveries(self):
+        id1 = record_dispatch(self.db, "north", "evt-1", "order-1")
+        id2 = record_dispatch(self.db, "north", "evt-1", "order-1")
+        self.assertEqual(id1, id2)
+        self.assertEqual(len(self.rows()), 1)
+
+    def test_historical_duplicates(self):
+        # Manually insert duplicates
+        with closing(sqlite3.connect(self.db)) as conn:
+            with conn:
+                conn.execute(
+                    "INSERT INTO dispatch_requests (id, tenant_id, event_id, order_id) VALUES (10, 'north', 'evt-1', 'order-1')"
+                )
+                conn.execute(
+                    "INSERT INTO dispatch_requests (id, tenant_id, event_id, order_id) VALUES (20, 'north', 'evt-1', 'order-1')"
+                )
+        
+        dispatch_id = record_dispatch(self.db, "north", "evt-1", "order-1")
+        self.assertEqual(dispatch_id, 10)
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_distinct_events_same_order(self):
+        id1 = record_dispatch(self.db, "north", "evt-1", "order-1")
+        id2 = record_dispatch(self.db, "north", "evt-2", "order-1")
+        self.assertNotEqual(id1, id2)
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_concurrent_deliveries(self):
+        def deliver():
+            return record_dispatch(self.db, "north", "evt-concurrent", "order-concurrent")
+        
+        with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
+            futures = [executor.submit(deliver) for _ in range(20)]
+            results = [f.result() for f in futures]
+        
+        self.assertEqual(len(set(results)), 1)
+        self.assertEqual(len(self.rows()), 1)
 
 
 if __name__ == "__main__":
