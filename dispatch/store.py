@@ -29,8 +29,29 @@ def record_dispatch(
     """Persist a dispatch request and return its durable identifier."""
     if not all((tenant_id, event_id, order_id)):
         raise ValueError("tenant_id, event_id and order_id are required")
+
     with closing(sqlite3.connect(db_path, timeout=10)) as connection:
-        with connection:
+        # Use autocommit mode and manage transactions manually to ensure the 
+        # transaction starts BEFORE the existence check (SELECT).
+        connection.isolation_level = None
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            # Check for existing dispatches for this tenant and event.
+            # Requirement: If historical duplicates exist, return the earliest (lowest ID).
+            cursor = connection.execute(
+                """
+                SELECT id FROM dispatch_requests 
+                WHERE tenant_id = ? AND event_id = ? 
+                ORDER BY id ASC LIMIT 1
+                """,
+                (tenant_id, event_id),
+            )
+            row = cursor.fetchone()
+            if row:
+                connection.commit()
+                return int(row[0])
+
+            # If no existing dispatch, create a new one.
             cursor = connection.execute(
                 """
                 INSERT INTO dispatch_requests (tenant_id, event_id, order_id)
@@ -38,4 +59,9 @@ def record_dispatch(
                 """,
                 (tenant_id, event_id, order_id),
             )
-            return int(cursor.lastrowid)
+            result_id = int(cursor.lastrowid)
+            connection.commit()
+            return result_id
+        except Exception:
+            connection.rollback()
+            raise
